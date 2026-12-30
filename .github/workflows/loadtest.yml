@@ -1,0 +1,79 @@
+# SPDX-License-Identifier: MIT
+# Copyright (c) 2026 Test Data Services Pty. Ltd.
+#
+# The load test (loadtest/) from opentds-helper-apis, run against this repository's
+# executable, started on the runner. Windows only for now: helperapi-windows-amd64.exe.
+#
+# Runs when a release is published, and by hand (Actions -> Load test -> Run workflow).
+# The runner shares its CPUs between the load generator and the executable, so response
+# times are reported, not judged: the run fails on errors, a state that did no work, or
+# records that recon finds short or over (see loadtest/README.md).
+name: Load test
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      users:
+        description: Users in the main load, about one iteration a second each
+        required: false
+        default: '20'
+      state_seconds:
+        description: Seconds in each of the eight states
+        required: false
+        default: '90'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: loadtest-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  loadtest:
+    runs-on: windows-latest
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    env:
+      PORT: '18080'
+      OPENTDS_BASE_URL: http://127.0.0.1:18080/v1
+      USERS: ${{ inputs.users || '20' }}
+      STATE_SECONDS: ${{ inputs.state_seconds || '90' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: loadtest/requirements.txt
+      - run: pip install -r loadtest/requirements.txt
+
+      - name: Build the executable
+        run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o helperapi-windows-amd64.exe .
+
+      - name: Start the executable
+        shell: pwsh
+        run: |
+          Start-Process -FilePath .\helperapi-windows-amd64.exe -ArgumentList '-port', $env:PORT, '-base-url', $env:OPENTDS_BASE_URL -RedirectStandardOutput helperapi.log -RedirectStandardError helperapi-err.log
+          ./.github/wait-for-api.ps1 -Url "$env:OPENTDS_BASE_URL/health/get"
+
+      - name: Load test
+        run: python loadtest/run.py --users "$USERS" --state-seconds "$STATE_SECONDS"
+
+      - name: Keep the results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: loadtest-results
+          path: |
+            loadtest-results/
+            helperapi.log
+            helperapi-err.log
+          if-no-files-found: ignore

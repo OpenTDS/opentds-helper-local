@@ -148,18 +148,24 @@ S3 keeps the import files and status objects, with the 90-day lifecycle rule.
 
 ## How it was checked
 
-- **The repo's live regression suite.** `regression/` in the deployable repo checks a
-  deployment over HTTP: every documented rule of every endpoint, plus `lists`, `jwt` and
-  `idp` in depth, each response checked against the OpenAPI document, and each test
-  reconciled through `recon`. Run against this executable, 984 of 986 pass:
+- **The regression suite and load test.** `regression/` and `loadtest/` are copied from the
+  deployable repo, where they check the AWS deployment. Here they check this executable, against
+  this edition's own OpenAPI document. GitHub runs both against `helperapi-windows-amd64.exe`,
+  started on the runner: the regression suite on every change and nightly
+  (`.github/workflows/regression.yml`), and the load test when a release is published or by hand
+  (`.github/workflows/loadtest.yml`). The regression suite checks the documented rules of every
+  `lists`, `jwt` and `idp` endpoint and tests those three services in depth. It also checks each response against the OpenAPI
+  document and reconciles each test through `recon`. All 986 tests pass. The load test runs eight
+  states over every included service except `perf` and `health`, and reconciles the result through
+  `recon`. To run them on your own machine:
 
-  ```sh
-  ./helperapi-linux-amd64 -port 18104 -base-url http://127.0.0.1:18104/v1
-  python -m pytest regression --base-url http://127.0.0.1:18104/v1 -n 4
+  ```powershell
+  .\helperapi-windows-amd64.exe -port 18080 -base-url http://127.0.0.1:18080/v1
+  pip install -r regression/requirements.txt -r loadtest/requirements.txt
+  python -m pytest regression --base-url http://127.0.0.1:18080/v1 -n 4
+  python loadtest/run.py --base-url http://127.0.0.1:18080/v1 --users 20
   ```
 
-  The two that fail check that the published documents list mail, sms, voice and trace,
-  which this edition leaves out on purpose.
 - **Built-in self-test.** `health/check` passes all eleven probes. The probes include the
   known answers for names, QR and TOTP, the ES256 passkey signature round trip, a jwt token
   checked against its JWKS, an idp sign-in with its ID token checked against the provider's

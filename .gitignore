@@ -17,3 +17,6 @@ regression-gate.json
 regression-junit.xml
 __pycache__/
 node_modules/
+loadtest-results/
+helperapi.log
+helperapi-err.log
