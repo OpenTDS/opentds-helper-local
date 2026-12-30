@@ -63,7 +63,7 @@ jobs:
 
       - name: Live regression
         run: >
-          bash .github/with-exe.sh ./helperapi-windows-amd64.exe --
+          bash .github/with-exe.sh ./helperapi-windows-amd64.exe -passkey-rpids testthis.now --
           python -m pytest regression -q -rfE
           -n "${{ inputs.workers || '4' }}"
           -m "${{ inputs.markers || '' }}"
