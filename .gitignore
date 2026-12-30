@@ -1,0 +1,19 @@
+# Builds
+/helperapi
+/helperapi.exe
+/dist/
+*.exe
+
+# Memory exports and state files written by -save, /_local/save or /_local/export
+*.state.json
+state.json
+export*.json
+
+# The cloned deployable repo, used as the specification and for the test suites
+/reference/
+
+# Tool output
+regression-gate.json
+regression-junit.xml
+__pycache__/
+node_modules/
