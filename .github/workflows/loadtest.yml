@@ -58,14 +58,8 @@ jobs:
       - name: Build the executable
         run: CGO_ENABLED=0 GOOS=windows GOARCH=amd64 go build -trimpath -ldflags "-s -w" -o helperapi-windows-amd64.exe .
 
-      - name: Start the executable
-        shell: pwsh
-        run: |
-          Start-Process -FilePath .\helperapi-windows-amd64.exe -ArgumentList '-port', $env:PORT, '-base-url', $env:OPENTDS_BASE_URL -RedirectStandardOutput helperapi.log -RedirectStandardError helperapi-err.log
-          ./.github/wait-for-api.ps1 -Url "$env:OPENTDS_BASE_URL/health/get"
-
       - name: Load test
-        run: python loadtest/run.py --users "$USERS" --state-seconds "$STATE_SECONDS"
+        run: bash .github/with-exe.sh ./helperapi-windows-amd64.exe -- python loadtest/run.py --users "$USERS" --state-seconds "$STATE_SECONDS"
 
       - name: Keep the results
         if: always()
@@ -75,5 +69,4 @@ jobs:
           path: |
             loadtest-results/
             helperapi.log
-            helperapi-err.log
           if-no-files-found: ignore
