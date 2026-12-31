@@ -11,6 +11,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from rglib.wait import eventually
+
 
 @pytest.fixture
 def rkey(api, newkey):
@@ -34,8 +36,13 @@ def counts(api, key, **params):
     return api.ok('recon/get', {'key': key, **params})
 
 
-def groups(api, key, status='all', **params):
-    return api.ok('recon/list', {'key': key, 'status': status, **params})['groups']
+def groups(api, key, count, status='all', check=None, **params):
+    """recon/list, once it shows `count` groups that pass `check`: it reads an index, which follows the groups."""
+    def look():
+        found = api.ok('recon/list', {'key': key, 'status': status, **params})['groups']
+        assert len(found) == count and (check is None or all(check(g) for g in found)), found
+        return found
+    return eventually(look)
 
 
 def post(api, side, key, body, content_type, **params):
@@ -103,11 +110,9 @@ def test_over_and_short_report_by_how_many(api, rkey):
     expect(api, rkey, 'x')
     for _ in range(3):
         confirm(api, rkey, 'x')
-    [grp] = groups(api, rkey, 'over')
-    assert grp['overBy'] == 2
+    groups(api, rkey, 1, 'over', lambda g: g['overBy'] == 2)
     expect(api, rkey, 'y'), expect(api, rkey, 'y')
-    [grp] = groups(api, rkey, 'short')
-    assert grp['value'] == 'y' and grp['shortBy'] == 2
+    groups(api, rkey, 1, 'short', lambda g: g['value'] == 'y' and g['shortBy'] == 2)
 
 
 # ================================================================ matching
@@ -130,8 +135,8 @@ def test_suffix_matches_masked_values_and_keeps_the_candidates(api, rkey):
     e = expect(api, rkey, '209829094', suffix=4)
     assert e['match'] == '9094' and e['suffix'] == 4
     expect(api, rkey, '209889094')
-    [grp] = groups(api, rkey, 'short')
-    assert grp['value'] == '9094' and sorted(grp['candidates']) == ['209829094', '209889094']
+    groups(api, rkey, 1, 'short',
+           lambda g: g['value'] == '9094' and sorted(g['candidates']) == ['209829094', '209889094'])
     c = confirm(api, rkey, 'xxxxx9094')
     assert c['status'] == 'short' and c['confirmed'] == 1
 
@@ -220,14 +225,15 @@ def test_list_by_status(api, rkey):
     expect(api, rkey, 'm'), confirm(api, rkey, 'm')
     expect(api, rkey, 's')
     confirm(api, rkey, 'o')
-    assert [g['value'] for g in groups(api, rkey, 'matched')] == ['m']
-    assert sorted(g['value'] for g in groups(api, rkey, 'unreconciled')) == ['o', 's']
-    assert len(groups(api, rkey)) == 3
+    assert [g['value'] for g in groups(api, rkey, 1, 'matched')] == ['m']
+    assert sorted(g['value'] for g in groups(api, rkey, 2, 'unreconciled')) == ['o', 's']
+    groups(api, rkey, 3)
 
 
 def test_list_pages(api, rkey):
     for i in range(5):
         expect(api, rkey, f'p{i}')
+    groups(api, rkey, 5)
     b = api.ok('recon/list', {'key': rkey, 'start': 2, 'limit': 2})
     assert b['total'] == 5 and b['start'] == 2 and b['returned'] == 2
 
@@ -248,14 +254,21 @@ def test_get_value_reports_its_group(api, rkey):
 def test_cyclepop_hands_out_short_groups_in_turn(api, rkey):
     for v in ('k1', 'k2'):
         expect(api, rkey, v)
-    a, b, c = (api.ok('recon/cyclepop', {'key': rkey}) for _ in range(3))
+    groups(api, rkey, 2, 'short')
+
+    def turn():
+        time.sleep(1)           # the index must have the last turn before the next one is chosen
+        return api.ok('recon/cyclepop', {'key': rkey})
+    a, b, c = turn(), turn(), turn()
     assert {a['value'], b['value']} == {'k1', 'k2'} and c['value'] == a['value'] and c['checks'] == 2
     confirm(api, rkey, 'k1'), confirm(api, rkey, 'k2')
+    groups(api, rkey, 0, 'short')
     assert api.ok('recon/cyclepop', {'key': rkey})['exhausted'] is True
 
 
 def test_clear_deletes_everything(api, rkey):
     expect(api, rkey, 'x', suffix=1)
+    groups(api, rkey, 1)
     assert api.ok('recon/clear', {'key': rkey})['cleared'] is True
     e = expect(api, rkey, 'xy')            # the settings went too
     assert e['suffix'] == 0 and e['expected'] == 1
@@ -266,7 +279,10 @@ def test_perfkey_records_the_lag(api, rkey, newkey):
     try:
         expect(api, rkey, 'L1')
         confirm(api, rkey, 'L1', perfkey=pk)
-        assert api.ok('perf/stats', {'key': pk})['count'] == 1
+
+        def check():
+            assert api.ok('perf/stats', {'key': pk})['count'] == 1
+        eventually(check)
     finally:
         api.call('GET', 'perf/clear', {'key': pk}, contract=False)
 

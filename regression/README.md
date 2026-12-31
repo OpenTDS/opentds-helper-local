@@ -6,7 +6,7 @@
 > (`internal/discovery/assets`), so mail, sms, voice and trace are not expected.
 > `.github/workflows/regression.yml` builds `helperapi-windows-amd64.exe`, starts it on the runner and runs
 > the suite against `http://127.0.0.1:18080/v1`, with `-passkey-rpids testthis.now` as the hosted
-> deployment has it (the `passkey` rules use that relying party). To run it on your own machine:
+> deployment has it. To run it on your own machine:
 >
 > ```powershell
 > .\helperapi-windows-amd64.exe -port 18080 -base-url http://127.0.0.1:18080/v1 -passkey-rpids testthis.now
@@ -46,7 +46,10 @@ Every response is also validated against the OpenAPI document as it arrives
 Every service is covered (what applications call, such as `idp/{id}/token`, is in `test_idp.py`
 only: it follows OAuth, not the rules of section 1). Where the documented examples cannot be
 sent together as they are, `test_spec_rules.py` supplies real values: `Jwt`, `Idp` and `Other`
-there. Its `passkey` rules use `testthis.now`, so the deployment must accept that relying party.
+there.
+
+The same test files check the deployed edition, where some reads lag behind writes: a test that
+reads what it has just written uses `eventually()` (`rglib/wait.py`). Keep the two the same.
 
 ## The recon gate
 

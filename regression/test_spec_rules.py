@@ -28,6 +28,7 @@ from cryptography.hazmat.primitives import serialization as ser
 from cryptography.hazmat.primitives.asymmetric import ec
 
 from conftest import get_spec
+from rglib.wait import eventually
 
 GENERATED = ['lists', 'names', 'lock', 'webhook', 'totp', 'passkey', 'jwt', 'idp', 'qr', 'perf', 'recon', 'health']
 
@@ -137,7 +138,10 @@ class Other:
         if op.action == 'totp/get':
             # key + user reads a stored secret; secret= alone computes without one. Store it, so
             # the request is about the key and its parameters, as the rules are.
-            self.api.ok('totp/set', {'key': key, 'user': 'alice@example.com', 'secret': self.SECRET})
+            if KEY_RE.fullmatch(key):
+                who = {'key': key, 'user': 'alice@example.com'}
+                self.api.ok('totp/set', {**who, 'secret': self.SECRET})
+                eventually(lambda: self.api.ok('totp/get', who))
             return {}
         if op.action == 'perf/assert':
             # A check is required. Give the key two data points a minute apart: with none, each check
@@ -147,13 +151,20 @@ class Other:
                 now = int(time.time())
                 for at in (now - 60, now):
                     self.api.call('GET', 'perf/add', {'key': key, 'value': 250, 'time': at}, contract=False)
+
+                def both():
+                    assert self.api.ok('perf/stats', {'key': key})['count'] == 2
+                eventually(both)
             return {'p90lt': 1000}
         if op.action in ('recon/expect', 'recon/confirm') and not op.has_body:
             return {'value': '209829094'}
+        # localhost is the one relying party that every deployment accepts; the examples name another.
+        rp = {'rpid': 'localhost', 'origin': 'http://localhost'} if op.service == 'passkey' else {}
+        rp = {n: v for n, v in rp.items() if op.param(n)}
         if op.action == 'passkey/set':
-            return {'privatekey64': base64.b64encode(ec.generate_private_key(ec.SECP256R1()).private_bytes(
+            return {**rp, 'privatekey64': base64.b64encode(ec.generate_private_key(ec.SECP256R1()).private_bytes(
                 ser.Encoding.DER, ser.PrivateFormat.PKCS8, ser.NoEncryption())).decode()}
-        return {}
+        return rp
 
     def body(self, op):
         if op.service == 'passkey':                 # the options from the relying party, as JSON
@@ -235,6 +246,21 @@ def _jwt(api):
     yield
     for ref in set(JWT.refs):
         api.call('GET', 'jwt/keys/delete', {'ref': ref}, contract=False)
+
+
+@pytest.fixture
+def newkey(newkey, api, request):
+    """As in conftest.py, and what a perf rule recorded is cleared too: perf keys do not expire."""
+    made = []
+
+    def make(suffix=''):
+        made.append(newkey(suffix))
+        return made[-1]
+    yield make
+    op = getattr(request.node, 'callspec', None) and request.node.callspec.params.get('op')
+    if op and op.action in ('perf/add', 'perf/assert'):
+        for k in made:
+            api.call('GET', 'perf/clear', {'key': k}, contract=False)
 
 
 def action(op):
@@ -319,7 +345,9 @@ def test_casefold(api, newkey, op):
     upper = send(api, op, {n.upper(): v for n, v in params_for(op, newkey()).items()})
     assert upper.status == base.status, f'{base.describe(300)}\n---\n{upper.describe(300)}'
     if base.status == 200 and base.headers.get('Content-Type', '').startswith('application/json'):
-        assert set(upper.json) == set(base.json)
+        # health/check adds these when another caller's check is running, or X-Ray skipped the request
+        now_and_then = {'comment', 'traceComment'} if op.service == 'health' else set()
+        assert set(upper.json) - now_and_then == set(base.json) - now_and_then
 
 
 # ---------------------------------------------------------------- letters / enum
@@ -418,7 +446,7 @@ def test_goodkey(api, newkey, op, case):
         if r.status == 200 and r.headers.get('Content-Type', '').startswith('application/json'):
             assert r.json.get('key') == k
     finally:
-        api.call('GET', 'lists/clear', {'key': k}, contract=False)
+        api.call('GET', ('perf' if op.service == 'perf' else 'lists') + '/clear', {'key': k}, contract=False)
 
 
 # ---------------------------------------------------------------- unknown action / index

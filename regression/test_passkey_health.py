@@ -9,11 +9,14 @@ Generic rules for every endpoint (missing parameters, keys, case, methods) are i
 import base64
 import hashlib
 import json
+import time
 
 import pytest
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
+
+from rglib.wait import eventually
 
 RP = 'localhost'
 ORIGIN = 'http://localhost'
@@ -40,7 +43,17 @@ def register(api, key, user='ann@example.com', challenge='Y2hhbGxlbmdlLXJlZw', *
 
 
 def sign(api, key, challenge='Y2hhbGxlbmdlLXNpZ24', **params):
-    return api.ok('passkey/sign', {'key': key, 'rpid': RP, 'challenge': challenge, **params})
+    # A passkey registered a moment ago may not be found yet (404), which changes nothing: ask again.
+    return eventually(lambda: api.ok('passkey/sign', {'key': key, 'rpid': RP, 'challenge': challenge, **params}))
+
+
+def saved(api, key, count, **params):
+    """passkey/list, once it shows `count` passkeys (it is eventually consistent)."""
+    def check():
+        b = api.ok('passkey/list', {'key': key, **params})
+        assert b['count'] == count, b
+        return b
+    return eventually(check)
 
 
 def client_data(cred):
@@ -143,6 +156,7 @@ def test_sign_with_no_passkey_is_a_404(api, pk):
 
 def test_several_candidates_is_a_409_until_narrowed(api, pk):
     register(api, pk, user='ann'), register(api, pk, user='bob')
+    saved(api, pk, 2)
     r = api.get('passkey/sign', {'key': pk, 'rpid': RP, 'challenge': 'AAAA'})
     assert r.status == 409 and len(r.json['candidates']) == 2
     assert sign(api, pk, user='bob')['user'] == 'bob'
@@ -151,6 +165,7 @@ def test_several_candidates_is_a_409_until_narrowed(api, pk):
 def test_allow_credentials_chooses_the_passkey(api, pk):
     register(api, pk, user='ann')
     bob = register(api, pk, user='bob')['credentialId']
+    saved(api, pk, 2)
     options = {'challenge': 'AAAA', 'rpId': RP, 'allowCredentials': [{'type': 'public-key', 'id': bob}]}
     r = api.ok('passkey/sign', {'key': pk}, method='POST', data=json.dumps(options).encode(),
                headers={'Content-Type': 'application/json'})
@@ -191,10 +206,10 @@ def test_format_credential_answers_only_the_credential(api, pk):
 def test_list_and_get(api, pk):
     r = register(api, pk, user='ann')
     register(api, pk, user='bob')
-    b = api.ok('passkey/list', {'key': pk})
-    assert b['count'] == 2 and {c['user'] for c in b['credentials']} == {'ann', 'bob'}
+    b = saved(api, pk, 2)
+    assert {c['user'] for c in b['credentials']} == {'ann', 'bob'}
     assert 'privateKey' not in json.dumps(b)
-    assert api.ok('passkey/list', {'key': pk, 'user': 'ann'})['count'] == 1
+    saved(api, pk, 1, user='ann')
     g = api.ok('passkey/get', {'key': pk, 'credentialid': r['credentialId']})
     assert g['privateKey'] and g['publicKeyPem'] and g['cdp']
 
@@ -220,8 +235,9 @@ def test_delete_and_clear(api, pk):
     register(api, pk, user='bob')
     assert api.ok('passkey/delete', {'key': pk, 'credentialid': a})['deleted'] is True
     assert api.ok('passkey/delete', {'key': pk, 'credentialid': a})['deleted'] is False
+    saved(api, pk, 1)
     assert api.ok('passkey/clear', {'key': pk})['deleted'] == 1
-    assert api.ok('passkey/list', {'key': pk})['count'] == 0
+    saved(api, pk, 0)
 
 
 # ================================================================ health
@@ -242,17 +258,24 @@ def test_check_reports_every_probe(api):
     passed, total = (int(x) for x in c['summary'].split(' probes')[0].split(' of '))
     assert total == len(c['services']) and passed <= total
     for name, probe in c['services'].items():
-        assert probe['status'] in ('ok', 'failed', 'timeout', 'skipped'), (name, probe)
+        assert probe['status'] in ('ok', 'fail', 'timeout'), (name, probe)
 
 
 def test_check_passes_on_a_healthy_deployment(api):
     c = api.ok('health/check')
+    for _ in range(2):          # its probes have 20 s, and the load test may be running: one slow check is not a fault
+        if c['status'] == 'ok':
+            break
+        time.sleep(31)          # fresh=true is refused for 30 s after a check
+        c = api.ok('health/check', {'fresh': 'true'})
     assert c['status'] == 'ok', json.dumps({n: p for n, p in c['services'].items() if p['status'] != 'ok'})
 
 
 def test_check_is_cached(api):
-    api.ok('health/check')
-    again = api.ok('health/check')
+    for _ in range(3):          # the copy may expire between two calls, but not between three
+        again = api.ok('health/check')
+        if again['cached']:
+            break
     assert again['cached'] is True and again['ageSeconds'] <= 60
 
 

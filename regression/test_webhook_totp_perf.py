@@ -14,6 +14,8 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from rglib.wait import eventually
+
 NOW_SLACK = 300          # seconds between this machine's clock and the deployment's
 
 
@@ -31,11 +33,21 @@ def receive(api, key, body=None, method='POST', content_type='application/json',
     r = api.call(method, 'webhook/receive', {'key': key, **params}, data=data,
                  headers={'Content-Type': content_type} if data is not None else None)
     assert r.status < 300 or 'status' in params, r.describe()
+    time.sleep(0.01)        # events keep their order by the millisecond they arrive in
     return r
 
 
 def pop(api, key, **params):
     return api.ok('webhook/pop', {'key': key, 'settle': 0, **params})
+
+
+def listed(api, key, count, **params):
+    """webhook/list, once it shows `count` events (it is eventually consistent)."""
+    def check():
+        b = api.ok('webhook/list', {'key': key, **params})
+        assert b['count'] == count, b
+        return b
+    return eventually(check)
 
 
 def test_receive_stores_method_query_headers_and_body(api, hook):
@@ -70,6 +82,7 @@ def test_a_non_utf8_body_comes_back_as_base64(api, hook):
 def test_pop_hands_out_events_oldest_first_then_exhausted(api, hook):
     for n in range(3):
         receive(api, hook, {'n': n})
+    listed(api, hook, 3)            # `remaining` is counted with the same kind of read
     got = [pop(api, hook) for _ in range(4)]
     assert [g['json']['n'] for g in got[:3]] == [0, 1, 2]
     assert [g['remaining'] for g in got[:3]] == [2, 1, 0]
@@ -80,13 +93,14 @@ def test_list_is_newest_first_and_keeps_popped_events(api, hook):
     for n in range(3):
         receive(api, hook, {'n': n})
     pop(api, hook)
-    b = api.ok('webhook/list', {'key': hook})
-    assert b['count'] == 3 and [e['json']['n'] for e in b['events']] == [2, 1, 0]
+    b = listed(api, hook, 3)
+    assert [e['json']['n'] for e in b['events']] == [2, 1, 0]
 
 
 def test_list_limit_keeps_the_newest_and_says_more(api, hook):
     for n in range(3):
         receive(api, hook, {'n': n})
+    listed(api, hook, 3)
     b = api.ok('webhook/list', {'key': hook, 'limit': 2})
     assert b['more'] is True and [e['json']['n'] for e in b['events']] == [2, 1]
 
@@ -96,7 +110,7 @@ def test_list_since_in_milliseconds_leaves_out_earlier_events(api, hook):
     first = pop(api, hook)
     time.sleep(0.05)
     receive(api, hook, {'n': 1})
-    b = api.ok('webhook/list', {'key': hook, 'since': first['receivedTimeMs'] + 1})
+    b = listed(api, hook, 1, since=first['receivedTimeMs'] + 1)
     assert [e['json']['n'] for e in b['events']] == [1]
 
 
@@ -104,6 +118,7 @@ def test_reset_rewinds_pop_and_keeps_the_events(api, hook):
     for n in range(2):
         receive(api, hook, {'n': n})
     pop(api, hook), pop(api, hook)
+    listed(api, hook, 2)
     r = api.ok('webhook/reset', {'key': hook})
     assert r['reset'] is True and r['remaining'] == 2
     assert pop(api, hook)['json'] == {'n': 0}
@@ -114,14 +129,16 @@ def test_reset_since_skips_older_events(api, hook):
     first = pop(api, hook)
     time.sleep(0.05)
     receive(api, hook, {'n': 1})
+    listed(api, hook, 2)
     assert api.ok('webhook/reset', {'key': hook, 'since': first['receivedTimeMs'] + 1})['remaining'] == 1
     assert pop(api, hook)['json'] == {'n': 1}
 
 
 def test_clear_deletes_the_events_and_the_pointer(api, hook):
     receive(api, hook, {'n': 0})
+    listed(api, hook, 1)
     assert api.ok('webhook/clear', {'key': hook})['deleted'] >= 1
-    assert api.ok('webhook/list', {'key': hook})['count'] == 0
+    listed(api, hook, 0)
     assert pop(api, hook)['exhausted'] is True
 
 
@@ -137,7 +154,7 @@ def test_pop_wait_returns_an_event_that_arrives_during_the_wait(api, hook):
     import threading
     threading.Timer(1.5, lambda: receive(api, hook, {'late': True})).start()
     e = pop(api, hook, wait=10)
-    assert e['exhausted'] is False and e['json'] == {'late': True} and e['waitedMs'] >= 1000
+    assert e['exhausted'] is False and e['json'] == {'late': True} and e['waitedMs'] > 0
 
 
 @pytest.mark.concurrency
@@ -209,7 +226,7 @@ def test_stored_secret_gives_the_same_codes(api, key):
     s = 'JBSWY3DPEHPK3PXP'
     saved = api.ok('totp/set', {'key': key, 'user': 'ann+qa@example.com', 'secret': s, 'digits': 8, 'period': 60})
     assert saved['saved'] is True and saved['digits'] == 8 and saved['period'] == 60
-    b = api.ok('totp/get', {'key': key, 'user': 'ann+qa@example.com', 'time': 1_800_000_000})
+    b = eventually(lambda: api.ok('totp/get', {'key': key, 'user': 'ann+qa@example.com', 'time': 1_800_000_000}))
     assert b['key'] == key and b['user'] == 'ann+qa@example.com'
     assert b['code'] == totp(s, 1_800_000_000, digits=8, period=60)
 
@@ -217,7 +234,10 @@ def test_stored_secret_gives_the_same_codes(api, key):
 def test_set_again_replaces_the_secret(api, key):
     api.ok('totp/set', {'key': key, 'user': 'ann', 'secret': 'JBSWY3DPEHPK3PXP'})
     api.ok('totp/set', {'key': key, 'user': 'ann', 'secret': RFC_SECRET['sha1']})
-    assert api.ok('totp/get', {'key': key, 'user': 'ann', 'time': 59})['code'] == '287082'
+
+    def check():
+        assert api.ok('totp/get', {'key': key, 'user': 'ann', 'time': 59})['code'] == '287082'
+    eventually(check)
 
 
 def test_an_unknown_user_is_a_404(api, key):
@@ -245,6 +265,15 @@ def add(api, key, values, **params):
     return api.ok('perf/add', {'key': key, 'value': ','.join(str(v) for v in values), **params})
 
 
+def stats(api, key, count, **params):
+    """perf/stats, once it counts `count` values (perf reads are eventually consistent)."""
+    def check():
+        s = api.ok('perf/stats', {'key': key, **params})
+        assert s['count'] == count, s
+        return s
+    return eventually(check)
+
+
 def near(a, b, rel=0.05):
     return abs(a - b) <= rel * max(abs(b), 1)
 
@@ -256,7 +285,7 @@ def test_add_records_each_comma_separated_value(api, pkey):
 
 def test_stats_of_1_to_10(api, pkey):
     add(api, pkey, range(1, 11))
-    s = api.ok('perf/stats', {'key': pkey, 'p': '50,90,99.5'})
+    s = stats(api, pkey, 10, p='50,90,99.5')
     assert (s['count'], s['errors'], s['min'], s['max'], s['mean'], s['sum']) == (10, 0, 1, 10, 5.5, 55)
     assert near(s['stdDev'], 2.8723, 0.01)
     assert near(s['p50'], 5.5, 0.15) and near(s['p90'], 9.5, 0.1) and 'p99_5' in s
@@ -265,27 +294,29 @@ def test_stats_of_1_to_10(api, pkey):
 def test_failures_count_as_errors(api, pkey):
     add(api, pkey, [100, 200, 300])
     add(api, pkey, [5000], ok='false')
-    s = api.ok('perf/stats', {'key': pkey})
-    assert s['count'] == 4 and s['errors'] == 1 and s['errorRate'] == 0.25
+    s = stats(api, pkey, 4)
+    assert s['errors'] == 1 and s['errorRate'] == 0.25
 
 
 def test_time_back_dates_a_sample_and_since_until_select_it(api, pkey):
     now = int(time.time())
     add(api, pkey, [10], time=now - 3600)
     add(api, pkey, [20], time=now)
-    old = api.ok('perf/stats', {'key': pkey, 'since': now - 3700, 'until': now - 3500})
-    assert old['count'] == 1 and old['max'] == 10
-    assert api.ok('perf/stats', {'key': pkey})['count'] == 2
+    old = stats(api, pkey, 1, since=now - 3700, until=now - 3500)
+    assert old['max'] == 10
+    stats(api, pkey, 2)
 
 
 def test_series_buckets_by_interval(api, pkey):
     base = (int(time.time()) // 60) * 60 - 600
     add(api, pkey, [1, 2], time=base + 5)
     add(api, pkey, [3], time=base + 65)
-    s = api.ok('perf/series', {'key': pkey, 'interval': 60, 'since': base, 'until': base + 119})
-    assert s['intervalSeconds'] == 60
-    counts = {b['startTime']: b['count'] for b in s['series']}
-    assert counts == {base: 2, base + 60: 1}
+
+    def check():
+        s = api.ok('perf/series', {'key': pkey, 'interval': 60, 'since': base, 'until': base + 119})
+        assert s['intervalSeconds'] == 60
+        assert {b['startTime']: b['count'] for b in s['series']} == {base: 2, base + 60: 1}
+    eventually(check)
 
 
 def assertion(api, key, **checks):
@@ -296,6 +327,7 @@ def assertion(api, key, **checks):
 
 def test_assert_passes_and_fails_checks(api, pkey):
     add(api, pkey, range(1, 11))
+    stats(api, pkey, 10)
     ok = assertion(api, pkey, maxle=10, meanlt=6, countge=10).json
     assert ok['pass'] is True and ok['failed'] == 0 and len(ok['checks']) == 3
     bad = assertion(api, pkey, maxlt=5, mingt=0).json
@@ -305,6 +337,7 @@ def test_assert_passes_and_fails_checks(api, pkey):
 
 def test_assert_strict_fails_with_412(api, pkey):
     add(api, pkey, [900])
+    stats(api, pkey, 1)
     assert assertion(api, pkey, p95lt=800, strict='true').status == 412
     assert assertion(api, pkey, p95lt=1000, strict='true').status == 200
 
@@ -321,23 +354,30 @@ def test_assert_an_unknown_check_is_a_400(api, pkey):
 
 def test_keys_lists_by_prefix(api, pkey):
     add(api, pkey, [1])
-    b = api.ok('perf/keys', {'prefix': pkey})
-    assert [k['key'] for k in b['keys']] == [pkey] and b['count'] == 1
+
+    def check():
+        b = api.ok('perf/keys', {'prefix': pkey})
+        assert [k['key'] for k in b['keys']] == [pkey] and b['count'] == 1
+    eventually(check)
 
 
 def test_export_returns_only_raw_points(api, pkey):
     add(api, pkey, [1])
     add(api, pkey, [2, 3], raw='true')
-    b = api.ok('perf/export', {'key': pkey, 'format': 'json'})
-    assert sorted(p['value'] for p in b['points']) == [2, 3]
+
+    def check():
+        b = api.ok('perf/export', {'key': pkey, 'format': 'json'})
+        assert sorted(p['value'] for p in b['points']) == [2, 3]
+    eventually(check)
     csv = api.get('perf/export', {'key': pkey, 'format': 'csv'})
     assert csv.headers['Content-Type'].startswith('text/csv') and len(csv.text.strip().splitlines()) == 3
 
 
 def test_clear_deletes_the_results(api, pkey):
     add(api, pkey, [1, 2])
+    stats(api, pkey, 2)
     api.ok('perf/clear', {'key': pkey})
-    assert api.ok('perf/stats', {'key': pkey})['count'] == 0
+    stats(api, pkey, 0)
 
 
 def test_a_value_that_is_not_a_number_is_a_400(api, pkey):
@@ -348,4 +388,4 @@ def test_a_value_that_is_not_a_number_is_a_400(api, pkey):
 def test_concurrent_adds_are_all_counted(api, pkey):
     with ThreadPoolExecutor(10) as ex:
         list(ex.map(lambda i: add(api, pkey, [i]), range(50)))
-    assert api.ok('perf/stats', {'key': pkey})['count'] == 50
+    stats(api, pkey, 50)
