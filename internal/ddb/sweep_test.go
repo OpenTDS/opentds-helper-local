@@ -10,7 +10,29 @@ import (
 
 // The TTL sweep removes exactly the expired items, in big and small
 // partitions, and never holds the table lock long enough to stall traffic.
+//
+// The limit on the wait is a share of the sweep's own time, not a number of milliseconds, so it
+// means the same on a slow machine: a sweep that kept the lock would make a read wait for most of
+// it. A shared CI runner can also pause the whole process at any moment, so a long wait counts only
+// if it happens in every one of three sweeps. A sweep that keeps the lock does it every time.
 func TestSweepTTLInSteps(t *testing.T) {
+	const tries = 3
+	for i := 1; ; i++ {
+		took, worst := sweepUnderReads(t)
+		t.Logf("sweep of 250k items took %v; the longest read during it waited %v", took, worst)
+		if worst <= took/4 {
+			return
+		}
+		if i == tries {
+			t.Fatalf("a read waited %v of a %v sweep, and more than a quarter of each of %d sweeps", worst, took, tries)
+		}
+	}
+}
+
+// sweepUnderReads fills a table, sweeps it while another goroutine reads from it, checks what is
+// left, and returns how long the sweep took and the longest that one read waited.
+func sweepUnderReads(t *testing.T) (took, longest time.Duration) {
+	t.Helper()
 	db := New()
 	now := time.Unix(2_000_000_000, 0)
 	db.Now = func() time.Time { return now }
@@ -58,7 +80,7 @@ func TestSweepTTLInSteps(t *testing.T) {
 	}()
 	t0 := time.Now()
 	n := db.SweepTTL()
-	took := time.Since(t0)
+	took = time.Since(t0)
 	close(stop)
 	wg.Wait()
 
@@ -68,9 +90,5 @@ func TestSweepTTLInSteps(t *testing.T) {
 	if got := db.Table("w").ItemCount(); got != kept {
 		t.Fatalf("%d items left, want %d", got, kept)
 	}
-	w := time.Duration(atomic.LoadInt64(&worst))
-	t.Logf("sweep of 250k items took %v; the longest read during it waited %v", took, w)
-	if w > 50*time.Millisecond {
-		t.Fatalf("a read waited %v during the sweep", w)
-	}
+	return took, time.Duration(atomic.LoadInt64(&worst))
 }
