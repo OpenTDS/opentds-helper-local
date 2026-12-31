@@ -13,8 +13,8 @@ Under it (lists/vars key = the namespace):
             (or: failed)
     load    running -> complete             written by b_load.py; tells c_recon.py to stop
 and lists key <namespace>_lists holds the ids of the 20 lists; <namespace>_jwt the signing keys;
-<namespace>_idp the identity provider's two clients. perf key <namespace>_names_get holds the
-time of every names/get in the main load.
+<namespace>_idp the identity provider's two clients. perf keys <namespace>_names_get and
+<namespace>_lists_push hold the time of each of those calls in the main load.
 """
 import os
 import re
@@ -57,7 +57,8 @@ NS = namespace()
 REGISTRY = NS + '_lists'
 JWT_KEYS = NS + '_jwt'
 IDP_CLIENTS = NS + '_idp'
-PERF_KEY = NS + '_names_get'        # perf: the time of each names/get in the main load
+PERF_KEYS = {'names/get': NS + '_names_get',        # perf: the time of each of these calls in the main load
+             'lists/push': NS + '_lists_push'}
 IDP_METHODS = {'password': ['pwd'], 'mfa': ['pwd', 'otp', 'mfa']}      # sign-in methods, and their amr
 JWT_ALGS = ('RS256', 'ES256')       # one signing key each: the two that applications use most
 

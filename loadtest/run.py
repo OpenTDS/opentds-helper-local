@@ -22,6 +22,7 @@ import urllib.request
 HERE = os.path.dirname(os.path.abspath(__file__))
 STATES = ('names', 'totp', 'passkey', 'webhook', 'lock', 'qr', 'jwt', 'idp')
 SCRIPTS = ('a_cycle', 'b_load', 'c_recon')
+TIMED = ('names/get', 'lists/push')       # b_load.py records the time of each of these with perf/add
 
 
 def main():
@@ -103,23 +104,37 @@ def rows(path):
 
 
 def perf_section(base, ns, stats, problems):
-    """The time of each names/get, as the users saw it, read back from the API's own perf service."""
-    out = ['', '### perf: names/get as the users timed it', '']
-    sent = sum(int(r['Request Count']) - int(r['Failure Count']) for r in stats if r['Name'] == 'names perf/add')
-    try:
-        url = base + '/perf/stats?' + urllib.parse.urlencode({'key': ns + '_names_get', 'p': '50,95,99'})
-        with urllib.request.urlopen(url, timeout=40) as r:
-            p = json.load(r)
-    except Exception as e:      # noqa: BLE001 - reported as a problem, not a crash
-        problems.append(f'- perf: perf/stats failed: {e}')
-        return out + ['perf/stats gave no result.']
-    out += ['| key | count | mean ms | median ms | p95 ms | p99 ms | max ms |',
-            '|---|---:|---:|---:|---:|---:|---:|',
-            f"| `{p['key']}` | {p['count']} | {fmt(p['mean'])} | {fmt(p.get('p50'))} | {fmt(p.get('p95'))} | "
-            f"{fmt(p.get('p99'))} | {fmt(p['max'])} |"]
-    if p['count'] != sent:
-        problems.append(f"- perf: {sent} values were recorded with perf/add, but perf/stats counts {p['count']}")
+    """The time of each names/get and lists/push, as the users saw it, read back from the API's own perf service."""
+    out = ['', '### perf: names/get and lists/push as the users timed them', '',
+           '| key | count | mean ms | median ms | p95 ms | p99 ms | max ms |',
+           '|---|---:|---:|---:|---:|---:|---:|']
+    for action in TIMED:
+        key = ns + '_' + action.replace('/', '_')
+        try:
+            p = perf_stats(base, key)
+        except Exception as e:      # noqa: BLE001 - reported as a problem, not a crash
+            problems.append(f'- perf: perf/stats failed for {key}: {e}')
+            continue
+        out.append(f"| `{key}` | {p['count']} | {fmt(p.get('mean'))} | {fmt(p.get('p50'))} | {fmt(p.get('p95'))} | "
+                   f"{fmt(p.get('p99'))} | {fmt(p.get('max'))} |")
+        row = [r for r in stats if r['Name'] == f'names perf/add ({action})']
+        failed = sum(int(r['Failure Count']) for r in row)
+        sent = sum(int(r['Request Count']) for r in row) - failed
+        if not sent <= p['count'] <= sent + failed:     # one that failed may have been recorded: only the answer was lost
+            problems.append(f"- perf: {sent} values were recorded with perf/add for {action}, but perf/stats counts {p['count']}")
     return out
+
+
+def perf_stats(base, key):
+    url = base + '/perf/stats?' + urllib.parse.urlencode({'key': key, 'p': '50,95,99'})
+    for left in (2, 1, 0):
+        try:
+            with urllib.request.urlopen(url, timeout=40) as r:
+                return json.load(r)
+        except Exception:       # noqa: BLE001 - one lost answer must not fail the run
+            if not left:
+                raise
+            time.sleep(2)
 
 
 def fmt(v):

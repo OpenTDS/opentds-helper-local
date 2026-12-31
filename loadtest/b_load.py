@@ -19,7 +19,7 @@ from locust.exception import StopUser
 from locust.runners import WorkerRunner
 
 import person
-from ltlib import ACTIVE, BASE, IDP_CLIENTS, IDP_METHODS, JWT_KEYS, NS, PERF_KEY, StateWatcher, checked, control, idp_clients, jwt_keys, \
+from ltlib import ACTIVE, BASE, IDP_CLIENTS, IDP_METHODS, JWT_KEYS, NS, PERF_KEYS, StateWatcher, checked, control, idp_clients, jwt_keys, \
     query, set_var
 from person import code, rnd
 
@@ -72,6 +72,17 @@ class Tester(HttpUser):
         getattr(self, 'do_' + state)()
         gevent.sleep(max(0, PACE[state] - (time.monotonic() - started)))
 
+    def timed(self, action, params):
+        """One call, and its time as this user saw it to perf: run.py reads the statistics back.
+        A call that failed has no time. A perf/add that failed does not stop the iteration."""
+        started = time.perf_counter()
+        body = self.api('/' + action, params)
+        ms = round((time.perf_counter() - started) * 1000, 1)
+        if body:
+            checked(self.client, f'{self.current} perf/add ({action})', '/perf/add', {'key': PERF_KEYS[action], 'value': ms},
+                    lambda b: None if b.get('recorded') == 1 else f'perf/add did not record one value: {b}')
+        return body
+
     def random_user(self, list_id):
         body = self.api('/lists/random', {'key': list_id},
                         lambda b: None if (b['record'] or {}).get('userid') else 'no user in the list')
@@ -80,15 +91,11 @@ class Tester(HttpUser):
     # ---- the states
     def do_names(self):
         list_id = rnd.choice(watcher.lists)
-        started = time.perf_counter()
-        names = self.api('/names/get', {'region': 'ANY'})
+        names = self.timed('names/get', {'region': 'ANY'})
         if not names:
             return
-        # Each names/get, as this user saw it, goes to perf: run.py reads the statistics back.
-        self.api('/perf/add', {'key': PERF_KEY, 'value': round((time.perf_counter() - started) * 1000, 1)},
-                 lambda b: None if b.get('recorded') == 1 else f"perf/add did not record one value: {b}")
         who = person.make(names)
-        if not self.api('/lists/push', {'key': list_id, **who}):
+        if not self.timed('lists/push', {'key': list_id, **who}):
             return
         if not self.api('/webhook/receive', {'key': list_id}, method='POST', json=who):
             return

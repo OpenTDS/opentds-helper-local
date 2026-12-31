@@ -156,7 +156,7 @@ S3 keeps the import files and status objects, with the 90-day lifecycle rule.
   (`.github/workflows/loadtest.yml`). The regression suite checks the documented rules of every
   `lists`, `jwt` and `idp` endpoint and tests those three services in depth. It also checks each response against the OpenAPI
   document and reconciles each test through `recon`. All 986 tests pass. The load test runs eight
-  states over every included service except `perf` and `health`, and reconciles the result through
+  states over every included service except `health`, and reconciles the result through
   `recon`. To run them on your own machine:
 
   ```powershell
