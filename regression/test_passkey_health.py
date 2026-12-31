@@ -16,8 +16,6 @@ from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 
-from rglib.wait import eventually
-
 RP = 'localhost'
 ORIGIN = 'http://localhost'
 
@@ -43,17 +41,15 @@ def register(api, key, user='ann@example.com', challenge='Y2hhbGxlbmdlLXJlZw', *
 
 
 def sign(api, key, challenge='Y2hhbGxlbmdlLXNpZ24', **params):
-    # A passkey registered a moment ago may not be found yet (404), which changes nothing: ask again.
-    return eventually(lambda: api.ok('passkey/sign', {'key': key, 'rpid': RP, 'challenge': challenge, **params}))
+    # At once, with no wait: a passkey can sign in as soon as register has answered.
+    return api.ok('passkey/sign', {'key': key, 'rpid': RP, 'challenge': challenge, **params})
 
 
 def saved(api, key, count, **params):
-    """passkey/list, once it shows `count` passkeys (it is eventually consistent)."""
-    def check():
-        b = api.ok('passkey/list', {'key': key, **params})
-        assert b['count'] == count, b
-        return b
-    return eventually(check)
+    """passkey/list, which must show `count` passkeys at once."""
+    b = api.ok('passkey/list', {'key': key, **params})
+    assert b['count'] == count, b
+    return b
 
 
 def client_data(cred):
@@ -156,7 +152,6 @@ def test_sign_with_no_passkey_is_a_404(api, pk):
 
 def test_several_candidates_is_a_409_until_narrowed(api, pk):
     register(api, pk, user='ann'), register(api, pk, user='bob')
-    saved(api, pk, 2)
     r = api.get('passkey/sign', {'key': pk, 'rpid': RP, 'challenge': 'AAAA'})
     assert r.status == 409 and len(r.json['candidates']) == 2
     assert sign(api, pk, user='bob')['user'] == 'bob'
@@ -165,7 +160,6 @@ def test_several_candidates_is_a_409_until_narrowed(api, pk):
 def test_allow_credentials_chooses_the_passkey(api, pk):
     register(api, pk, user='ann')
     bob = register(api, pk, user='bob')['credentialId']
-    saved(api, pk, 2)
     options = {'challenge': 'AAAA', 'rpId': RP, 'allowCredentials': [{'type': 'public-key', 'id': bob}]}
     r = api.ok('passkey/sign', {'key': pk}, method='POST', data=json.dumps(options).encode(),
                headers={'Content-Type': 'application/json'})
@@ -235,7 +229,6 @@ def test_delete_and_clear(api, pk):
     register(api, pk, user='bob')
     assert api.ok('passkey/delete', {'key': pk, 'credentialid': a})['deleted'] is True
     assert api.ok('passkey/delete', {'key': pk, 'credentialid': a})['deleted'] is False
-    saved(api, pk, 1)
     assert api.ok('passkey/clear', {'key': pk})['deleted'] == 1
     saved(api, pk, 0)
 

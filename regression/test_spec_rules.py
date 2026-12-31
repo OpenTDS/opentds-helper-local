@@ -138,10 +138,7 @@ class Other:
         if op.action == 'totp/get':
             # key + user reads a stored secret; secret= alone computes without one. Store it, so
             # the request is about the key and its parameters, as the rules are.
-            if KEY_RE.fullmatch(key):
-                who = {'key': key, 'user': 'alice@example.com'}
-                self.api.ok('totp/set', {**who, 'secret': self.SECRET})
-                eventually(lambda: self.api.ok('totp/get', who))
+            self.api.ok('totp/set', {'key': key, 'user': 'alice@example.com', 'secret': self.SECRET})
             return {}
         if op.action == 'perf/assert':
             # A check is required. Give the key two data points a minute apart: with none, each check

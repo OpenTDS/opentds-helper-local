@@ -226,7 +226,7 @@ def test_stored_secret_gives_the_same_codes(api, key):
     s = 'JBSWY3DPEHPK3PXP'
     saved = api.ok('totp/set', {'key': key, 'user': 'ann+qa@example.com', 'secret': s, 'digits': 8, 'period': 60})
     assert saved['saved'] is True and saved['digits'] == 8 and saved['period'] == 60
-    b = eventually(lambda: api.ok('totp/get', {'key': key, 'user': 'ann+qa@example.com', 'time': 1_800_000_000}))
+    b = api.ok('totp/get', {'key': key, 'user': 'ann+qa@example.com', 'time': 1_800_000_000})    # at once, with no wait
     assert b['key'] == key and b['user'] == 'ann+qa@example.com'
     assert b['code'] == totp(s, 1_800_000_000, digits=8, period=60)
 
@@ -234,10 +234,7 @@ def test_stored_secret_gives_the_same_codes(api, key):
 def test_set_again_replaces_the_secret(api, key):
     api.ok('totp/set', {'key': key, 'user': 'ann', 'secret': 'JBSWY3DPEHPK3PXP'})
     api.ok('totp/set', {'key': key, 'user': 'ann', 'secret': RFC_SECRET['sha1']})
-
-    def check():
-        assert api.ok('totp/get', {'key': key, 'user': 'ann', 'time': 59})['code'] == '287082'
-    eventually(check)
+    assert api.ok('totp/get', {'key': key, 'user': 'ann', 'time': 59})['code'] == '287082'
 
 
 def test_an_unknown_user_is_a_404(api, key):
